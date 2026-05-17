@@ -21,6 +21,7 @@
 
 job *job_list;
 
+//      MANEJADOR SIGCHLD
 void sigchld_handler(int sig) {
     int status, info, pid;
     enum status status_res;
@@ -52,6 +53,15 @@ void sigchld_handler(int sig) {
     }
     unblock_SIGCHLD();
 }
+//      MANEJADOR SIGHUP
+void sighup_handler(int sig) {
+    FILE *fp;
+    fp = fopen("hup.txt", "a"); // Abrir archivo en modo append
+    if (fp) {
+        fprintf(fp, "SIGHUP received.\n"); 
+        fclose(fp);
+    }
+}
 
 int main(void)
 {
@@ -67,11 +77,12 @@ int main(void)
     ignore_terminal_signals();
     job_list = new_list("Jobs");
     signal(SIGCHLD, sigchld_handler);
+    signal(SIGHUP, sighup_handler);
 	while (1)   /* Program terminates normally inside get_command() after ^D is typed*/
 	{   		
 		printf("COMMAND->");
 		fflush(stdout);
-        
+
         char *file_in = NULL;
         char *file_out = NULL;
 
