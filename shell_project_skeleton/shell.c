@@ -17,9 +17,40 @@
 
 #define MAX_LINE 256 /* 256 chars per line, per command, should be enough */
 
-/**
- * MAIN
- **/
+job *job_list;
+
+void sigchld_handler(int sig) {
+    int status, info, pid;
+    enum status status_res;
+    job *item;
+    job_iterator iter;
+
+    
+    block_SIGCHLD(); // Bloqueamos la señal dentro para evitar inconsistencias
+    iter = get_iterator(job_list);
+    while (has_next(iter)) {
+        item = next(iter);
+        
+        // WNOHANG: No bloquea. WUNTRACED: Detecta suspensiones. WCONTINUED: Detecta reanudaciones.
+        pid = waitpid(item->pgid, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        
+        if (pid > 0) { // cambios si pid > 0
+            status_res = analyze_status(status, &info);
+            printf("\nBackground pid: %d, command: %s, %s, info: %d\nCOMMAND->", 
+                   pid, item->command, status_strings[status_res], info);
+            fflush(stdout);
+            if (status_res == EXITED || status_res == SIGNALED) {
+                delete_job(job_list, item);
+            } else if (status_res == SUSPENDED) {
+                item->state = STOPPED;
+            } else if (status_res == CONTINUED) {
+                item->state = BACKGROUND;
+            }
+        }
+    }
+    unblock_SIGCHLD();
+}
+
 int main(void)
 {
 	char inputBuffer[MAX_LINE]; /* Buffer to hold the command entered */
@@ -32,6 +63,8 @@ int main(void)
 	int info;				/* Info processed by analyze_status() */
 
     ignore_terminal_signals();
+    job_list = new_list("Jobs");
+    signal(SIGCHLD, sigchld_handler);
 	while (1)   /* Program terminates normally inside get_command() after ^D is typed*/
 	{   		
 		printf("COMMAND->");
@@ -77,8 +110,18 @@ int main(void)
                 status_res = analyze_status(status, &info);
                 printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
                        pid_fork, args[0], status_strings[status_res], info);
+                if (status_res == SUSPENDED) {
+                    block_SIGCHLD();
+                    job *j = new_job(pid_fork, args[0], STOPPED);
+                    add_job(job_list, j);
+                    unblock_SIGCHLD();
+                }
             } else {
                 // Background
+                block_SIGCHLD();
+                job *j = new_job(pid_fork, args[0], BACKGROUND);
+                add_job(job_list, j);
+                unblock_SIGCHLD();
                 printf("Background job running... pid: %d, command: %s\n", 
                        pid_fork, args[0]);
             }
