@@ -30,7 +30,8 @@ int main(void)
 	int status;             /* Status returned by wait */
 	enum status status_res; /* Status processed by analyze_status() */
 	int info;				/* Info processed by analyze_status() */
-    
+
+    ignore_terminal_signals();
 	while (1)   /* Program terminates normally inside get_command() after ^D is typed*/
 	{   		
 		printf("COMMAND->");
@@ -56,15 +57,23 @@ int main(void)
         } 
         else if (pid_fork == 0) {
             // Proceso Hijo
+            new_process_group(getpid()); 
+            if (background == 0) {
+                set_terminal(getpid()); 
+            }
+            restore_terminal_signals();
             execvp(args[0], args);
             printf("Error, command not found: %s\n", args[0]);
             exit(-1);
         } 
         else {
             // Proceso Padre
+            new_process_group(pid_fork);
             if (background == 0) {
                 // Foreground
-                pid_wait = waitpid(pid_fork, &status, 0);
+                set_terminal(pid_fork);  // Dar terminal a hijo 1º
+                pid_wait = waitpid(pid_fork, &status, WUNTRACED); //WUNTRACED para despertar ante suspensión hijo
+                set_terminal(getpid()); // Recuperar el terminal para la shell
                 status_res = analyze_status(status, &info);
                 printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
                        pid_fork, args[0], status_strings[status_res], info);
