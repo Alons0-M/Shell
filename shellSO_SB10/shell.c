@@ -15,6 +15,7 @@
  **/
 
 #include "job_control.h"   /* Remember to compile with module job_control.c */
+#include <fcntl.h> //Para O_RDONLY, O_WRONLY, O_CREAT
 
 #define MAX_LINE 256 /* 256 chars per line, per command, should be enough */
 
@@ -70,11 +71,16 @@ int main(void)
 	{   		
 		printf("COMMAND->");
 		fflush(stdout);
+        
+        char *file_in = NULL;
+        char *file_out = NULL;
+
 		get_command(inputBuffer, MAX_LINE, args, &background);  /* Get next command */
+        parse_redirections(args, &file_in, &file_out);
 		
 		if(args[0]==NULL) continue;   /* Do nothing if empty command */
 		
-		//Comandos internos, no fork
+		//      Comandos internos, no fork
 		if (strcmp(args[0], "exit") == 0) {
             exit(0);
         } 
@@ -161,6 +167,30 @@ int main(void)
                 set_terminal(getpid()); 
             }
             restore_terminal_signals();
+            //      Redirecciones
+            // Redirección de entrada (<)
+            if (file_in != NULL) {
+                int fd_in = open(file_in, O_RDONLY);
+                if (fd_in == -1) {
+                    perror("Error abriendo archivo de entrada");
+                    exit(EXIT_FAILURE);
+                }
+                dup2(fd_in, STDIN_FILENO); // Reemplazar teclado por archivo 
+                close(fd_in);
+            }
+
+            // Redirección de salida (>)
+            if (file_out != NULL) {
+                // Abrir/crear archivo para escritura (trunca)
+                int fd_out = open(file_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd_out == -1) {
+                    perror("Error abriendo archivo de salida");
+                    exit(EXIT_FAILURE);
+                }
+                dup2(fd_out, STDOUT_FILENO); // Reemplazar pantalla por archivo 
+                close(fd_out);
+            }
+            // Ejecución
             execvp(args[0], args);
             printf("Error, command not found: %s\n", args[0]);
             exit(-1);
