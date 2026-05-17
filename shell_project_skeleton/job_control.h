@@ -1,3 +1,4 @@
+//Alonso Marcos Arredondo Amador
 /**
  * Linux Job Control Shell Project
  * Function prototypes, macros and type declarations for job_control module

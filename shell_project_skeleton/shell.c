@@ -1,3 +1,4 @@
+//Alonso Marcos Arredondo Amador
 /**
  * Linux Job Control Shell Project
  *
@@ -76,13 +77,78 @@ int main(void)
 		//Comandos internos, no fork
 		if (strcmp(args[0], "exit") == 0) {
             exit(0);
-        } else if (strcmp(args[0], "cd") == 0) {
+        } 
+        else if (strcmp(args[0], "cd") == 0) {
             if (args[1] != NULL) {
                 chdir(args[1]);
             }
             continue;
         }
+        // Comando 'jobs'
+        else if (strcmp(args[0], "jobs") == 0) {
+            block_SIGCHLD();
+            print_job_list(job_list);
+            unblock_SIGCHLD();
+            continue;
+        } 
+        // Comando 'fg'
+        else if (strcmp(args[0], "fg") == 0) {
+            // Posición 1 por defecto si no hay argumento
+            int pos = (args[1] != NULL) ? atoi(args[1]) : 1; 
+            
+            block_SIGCHLD();
+            job *j = get_item_bypos(job_list, pos);
+            if (j != NULL) {
+                pid_t p_pgid = j->pgid;
+                char *p_cmd = strdup(j->command);
+                enum job_state p_state = j->state;
+            
+                delete_job(job_list, j);
+                unblock_SIGCHLD();
+                set_terminal(p_pgid);
+                if (p_state == STOPPED) {
+                    killpg(p_pgid, SIGCONT);
+                }
+                waitpid(p_pgid, &status, WUNTRACED);
+                set_terminal(getpid());
 
+                status_res = analyze_status(status, &info);
+                printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
+                       p_pgid, p_cmd, status_strings[status_res], info);
+                
+                if (status_res == SUSPENDED) {
+                    block_SIGCHLD();
+                    job *new_j = new_job(p_pgid, p_cmd, STOPPED);
+                    add_job(job_list, new_j);
+                    unblock_SIGCHLD();
+                }
+                free(p_cmd);
+            } else {
+                printf("fg: job not found\n");
+                unblock_SIGCHLD();
+            }
+            continue;
+        } 
+        // Comando 'bg'
+        else if (strcmp(args[0], "bg") == 0) {
+            int pos = (args[1] != NULL) ? atoi(args[1]) : 1;
+            
+            block_SIGCHLD();
+            job *j = get_item_bypos(job_list, pos);
+            if (j != NULL) {
+                if (j->state == STOPPED) {
+                    j->state = BACKGROUND;
+                    killpg(j->pgid, SIGCONT); //Reanudar
+                    printf("Background job running... pid: %d, command: %s\n", 
+                           j->pgid, j->command);
+                }
+            } else {
+                printf("bg: job not found\n");
+            }
+            unblock_SIGCHLD();
+            continue;
+        }
+        
         // Crear proceso hijo
         pid_fork = fork();
         if (pid_fork < 0) {
