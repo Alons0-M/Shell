@@ -16,6 +16,7 @@
 
 #include "job_control.h"   /* Remember to compile with module job_control.c */
 #include <fcntl.h> //Para O_RDONLY, O_WRONLY, O_CREAT
+#include <dirent.h>		//opendir, readdir, closedir
 
 #define MAX_LINE 256 /* 256 chars per line, per command, should be enough */
 
@@ -60,6 +61,36 @@ void sighup_handler(int sig) {
     if (fp) {
         fprintf(fp, "SIGHUP received.\n"); 
         fclose(fp);
+    }
+}
+
+// --- FUNCIÓN PARA EL COMANDO zjobs ---
+void traverse_proc_zjobs(pid_t shell_pid) {
+    DIR *d; 
+    struct dirent *dir;
+    char buff[2048];
+
+    d = opendir("/proc");
+    if (d) {
+        while ((dir = readdir(d)) != NULL) {
+            sprintf(buff, "/proc/%s/stat", dir->d_name); 
+            FILE *fd = fopen(buff, "r");
+            if (fd) {
+                long pid;     // PID
+                long ppid;    // Parent PID
+                char state;   // State: R (runnable), S (sleeping), T (stopped), Z (zombie)
+
+                // Leemos pid, state y ppid. Reusamos buff para el string del comando.
+                if (fscanf(fd, "%ld %s %c %ld", &pid, buff, &state, &ppid) == 4) {
+                    // Si el proceso es un zombie ('Z') y su padre es nuestra shell
+                    if (state == 'Z' && ppid == shell_pid) {
+                        printf("%ld\n", pid); // Imprimir solo el PID en una nueva línea
+                    }
+                }
+                fclose(fd);
+            }
+        }
+        closedir(d);
     }
 }
 
@@ -163,6 +194,28 @@ int main(void)
                 printf("bg: job not found\n");
             }
             unblock_SIGCHLD();
+            continue;
+        }
+        // Comando 'deljob'
+        else if (strcmp(args[0], "deljob") == 0) {
+            block_SIGCHLD();
+            job *j = get_item_bypos(job_list, 1);
+            if (j == NULL) {
+                printf("No current job\n");
+            }else {
+                if (j->state == STOPPED) {
+                    printf("Cannot delete suspended background jobs\n");
+                }else {
+                    printf("Deleting current job from jobs list: PID=%d command=%s\n", j->pgid, j->command);
+                    delete_job(job_list, j);
+                }
+            }
+            unblock_SIGCHLD();
+        }
+
+        // Comando 'zjobs'
+        else if (strcmp(args[0], "zjobs") == 0) {
+            traverse_proc_zjobs(getpid());
             continue;
         }
         
