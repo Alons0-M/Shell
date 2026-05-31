@@ -159,11 +159,11 @@ void FGROUND(char *args[]) {
     unblock_SIGCHLD();
     set_terminal(pgid);
     killpg(pgid, SIGCONT);  // continue if suspended
-    
+
 	int status, info;
     int pid_wait = waitpid(-pgid, &status, WUNTRACED);
     set_terminal(getpid()); //shell
-    if (pid_wait == -1) {
+    if (pid_wait < 0) {
 		perror("wait error");
     	return;
 	}
@@ -241,7 +241,7 @@ void BGTEAM(char *args[], char *file_in, char *file_out, char *file_append) {
     }
     
     for (int i = 0; i < n; i++) {
-        pit_t pid_fork = fork();
+        pid_t pid_fork = fork();
         
         if (pid_fork < 0) {
             perror("Error en fork de bgteam");
@@ -253,7 +253,7 @@ void BGTEAM(char *args[], char *file_in, char *file_out, char *file_append) {
             redirections(file_in, file_out, file_append);
             execvp(args[2], &args[2]);
             printf("Error, command not found: %s\n", args[2]);
-            exit(-1);
+            exit(EXIT_FAILURE);
         } 
         else {
             // --- PROCESO PADRE ---
@@ -263,6 +263,62 @@ void BGTEAM(char *args[], char *file_in, char *file_out, char *file_append) {
             add_job(job_list, j);
             unblock_SIGCHLD();
             printf("Background job running... pid: %d, command: %s\n", pid_fork, args[2]);
+        }
+    }
+}
+
+void FICO(char *args[], int background, char *file_in, char *file_out, char *file_append) {
+    pid_t pid_fork = fork();
+    
+    if (pid_fork < 0) {
+        perror("Error en fork de fico");
+    } 
+    else if (pid_fork == 0) {
+        //      PROCESO HIJO
+        new_process_group(getpid());
+        if (background == 0) {
+            set_terminal(getpid()); 
+        }
+        restore_terminal_signals();
+        redirections(file_in, file_out, file_append);
+        
+        char *script_args[3];
+        script_args[0] = "./filecount.sh";
+        script_args[1] = args[1];
+        script_args[2] = NULL;
+
+        execvp(script_args[0], script_args);
+        perror("execvp failed");
+        exit(EXIT_FAILURE);
+    } 
+    else {
+        //      PROCESO PADRE
+        int pid_wait, status, info;
+        enum status status_res;
+
+        new_process_group(pid_fork);
+        if (background == 0) {
+            // FOREGROUND
+            set_terminal(pid_fork);
+            pid_wait = waitpid(pid_fork, &status, WUNTRACED);
+            set_terminal(getpid());
+            
+            status_res = analyze_status(status, &info);
+            printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
+                    pid_fork, args[0], status_strings[status_res], info);
+            if (status_res == SUSPENDED) {
+                block_SIGCHLD();
+                job *j = new_job(pid_fork, args[0], STOPPED);
+                add_job(job_list, j);
+                unblock_SIGCHLD();
+            }
+        } else {
+            // BACKGROUND
+            block_SIGCHLD();
+            job *j = new_job(pid_fork, args[0], BACKGROUND);
+            add_job(job_list, j);
+            unblock_SIGCHLD();
+            printf("Background job running... pid: %d, command: %s\n", pid_fork, args[0]);
         }
     }
 }
@@ -306,47 +362,39 @@ int main(void)
             }
             continue;
         }
-        // Comando 'jobs'
         else if (strcmp(args[0], "jobs") == 0) {
             block_SIGCHLD();
             print_job_list(job_list);
             unblock_SIGCHLD();
             continue;
         } 
-        // Comando 'fg'
         else if (strcmp(args[0], "fg") == 0) {
             FGROUND(args);
             continue;
         } 
-        // Comando 'bg'
         else if (strcmp(args[0], "bg") == 0) {
             BGROUND(args);
             continue;
         }
-
-        // Comando 'currjob'
         else if (strcmp(args[0], "currjob") == 0) {
             CURRJOB();
             continue;
         }
-
-        // Comando 'deljob'
         else if (strcmp(args[0], "deljob") == 0) {
             DELJOB();
             continue;
         }
-
-        // Comando 'zjobs'
         else if (strcmp(args[0], "zjobs") == 0) {
             traverse_proc_zjobs(getpid());
             continue;
         }
-
-        // Comando 'bgteam'
         else if (strcmp(args[0], "bgteam") == 0) {
             BGTEAM(args, file_in, file_out, file_append);
             continue;
-        }
+        } else if (!strcmp(args[0], "fico")) {
+			FICO(args, background, file_in, file_out, file_append);
+            continue;
+		}
         
 
         // --- Crear proceso hijo ---
@@ -364,7 +412,7 @@ int main(void)
             redirections(file_in, file_out, file_append);
             execvp(args[0], args);
             printf("Error, command not found: %s\n", args[0]);
-            exit(-1);
+            exit(EXIT_FAILURE);
         } 
         else {
             // Proceso Padre
