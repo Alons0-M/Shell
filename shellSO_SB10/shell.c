@@ -15,7 +15,7 @@
  **/
 
 #include "job_control.h"   /* Remember to compile with module job_control.c */
-#include <fcntl.h> //Para O_RDONLY, O_WRONLY, O_CREAT
+#include <fcntl.h>      //Para O_RDONLY, O_WRONLY, O_CREAT
 #include <dirent.h>		//opendir, readdir, closedir
 
 #define MAX_LINE 256 /* 256 chars per line, per command, should be enough */
@@ -44,7 +44,39 @@ void sigchld_handler(int sig) {
                    pid, job->command, status_strings[status_res], info);
             fflush(stdout);
             if (status_res == EXITED || status_res == SIGNALED) {
-                delete_job(job_list, job);
+                if (job->state == RESPAWNABLE) {
+                    // RESPAWNABLE
+                    printf("\nRespawning job: %s\nCOMMAND->", job->command);
+                    fflush(stdout);
+                    
+                    pid_t new_pid = fork();
+                    if (new_pid == 0) {
+                        // HIJO
+                        new_process_group(getpid());
+                        restore_terminal_signals();
+                        
+                        char *cmd_copy = strdup(job->command);
+                        char *r_args[MAX_LINE/2];
+                        int ct = 0;
+                        char *token = strtok(cmd_copy, " \t");
+                        while (token != NULL) {
+                            r_args[ct++] = token;
+                            token = strtok(NULL, " \t");
+                        }
+                        r_args[ct] = NULL;
+                        
+                        execvp(r_args[0], r_args);
+                        perror("Error respawning");
+                        exit(EXIT_FAILURE);
+                    } else if (new_pid > 0) {
+                        // PADRE
+                        new_process_group(new_pid);
+                        job->pgid = new_pid; 
+                    }
+                } else {
+                    // MODO NORMAL
+                    delete_job(job_list, job);
+                }
             } else if (status_res == SUSPENDED) {
                 job->state = STOPPED;
             } else if (status_res == CONTINUED) {
@@ -202,6 +234,9 @@ void BGROUND(char *args[]) {
             block_SIGCHLD();
             job *j = get_item_bypos(job_list, pos);
             if (j != NULL) {
+                if (j->state == RESPAWNABLE) {
+                    j->state = BACKGROUND;
+                }
                 if (j->state == STOPPED) {
                     j->state = BACKGROUND;
                     killpg(j->pgid, SIGCONT); //Reanudar
@@ -265,7 +300,7 @@ void BGTEAM(char *args[], char *file_in, char *file_out, char *file_append) {
             perror("Error en fork de bgteam");
         } 
         else if (pid_fork == 0) {
-            // --- Proceso hijo ---
+            //      PROCESO HIJO
             new_process_group(getpid());
             restore_terminal_signals();
             redirections(file_in, file_out, file_append);
@@ -274,7 +309,7 @@ void BGTEAM(char *args[], char *file_in, char *file_out, char *file_append) {
             exit(EXIT_FAILURE);
         } 
         else {
-            // --- PROCESO PADRE ---
+            //      PROCESO PADRE 
             new_process_group(pid_fork);
             block_SIGCHLD();
             job *j = new_job(pid_fork, args[2], BACKGROUND);
@@ -346,7 +381,6 @@ int main(void)
 	char inputBuffer[MAX_LINE]; /* Buffer to hold the command entered */
 	int background;             /* Equals 1 if a command is followed by '&' */
 	char *args[MAX_LINE/2];     /* Command line (of 256) has max of 128 arguments */
-	/* Probably useful variables: */
 	int pid_fork, pid_wait; /* PIDs for created and waited processes */
 	int status;             /* Status returned by wait */
 	enum status status_res; /* Status processed by analyze_status() */
@@ -367,6 +401,19 @@ int main(void)
 
 		get_command(inputBuffer, MAX_LINE, args, &background);  /* Get next command */
         parse_redirections(args, &file_in, &file_out, &file_append);
+
+        // DETECTAR RESPAWNABLE (+)
+        int respawnable = 0;
+        int last_idx = 0;
+        while (args[last_idx] != NULL) {
+            last_idx++;
+        }
+        // Si último argumento es '+'
+        if (last_idx > 0 && strcmp(args[last_idx - 1], "+") == 0) {
+            respawnable = 1;
+            background = 1; // respanwnable is bg too
+            args[last_idx - 1] = NULL; // quitar +
+        }
 		
 		if(args[0]==NULL) continue;   /* Do nothing if empty command */
 		
@@ -421,6 +468,12 @@ int main(void)
             else {
                 // Proceso Padre
                 new_process_group(pid_fork);
+                // full_cmd para relanzarlo
+                char full_cmd[MAX_LINE] = "";
+                for (int k = 0; args[k] != NULL; k++) {
+                    strcat(full_cmd, args[k]);
+                    if (args[k+1] != NULL) strcat(full_cmd, " ");
+                }
                 if (background == 0) {
                     // Foreground
                     set_terminal(pid_fork);  // Dar terminal a hijo 1º
@@ -431,18 +484,17 @@ int main(void)
                         pid_fork, args[0], status_strings[status_res], info);
                     if (status_res == SUSPENDED) {
                         block_SIGCHLD();
-                        job *j = new_job(pid_fork, args[0], STOPPED);
-                        add_job(job_list, j);
+                        add_job(job_list, new_job(pid_fork, full_cmd, STOPPED));
                         unblock_SIGCHLD();
                     }
                 } else {
                     // Background
                     block_SIGCHLD();
-                    job *j = new_job(pid_fork, args[0], BACKGROUND);
-                    add_job(job_list, j);
+                    enum job_state initial_state = respawnable ? RESPAWNABLE : BACKGROUND;
+                    add_job(job_list, new_job(pid_fork, full_cmd, initial_state));
                     unblock_SIGCHLD();
-                    printf("Background job running... pid: %d, command: %s\n", 
-                        pid_fork, args[0]);
+                    printf("%s job running... pid: %d, command: %s\n", 
+                       respawnable ? "Respawnable" : "Background", pid_fork, full_cmd);
                 }
             }
         }

@@ -27,9 +27,9 @@
  * Enumerations
  **/
 enum status { SUSPENDED, SIGNALED, EXITED, CONTINUED};
-enum job_state { FOREGROUND, BACKGROUND, STOPPED };
+enum job_state { FOREGROUND, BACKGROUND, STOPPED, RESPAWNABLE };
 static char* status_strings[] = { "Suspended", "Signaled", "Exited", "Continued"};
-static char* state_strings[] = { "Foreground", "Background", "Stopped" };
+static char* state_strings[] = { "Foreground", "Background", "Stopped", "Respawnable" };
 
 /* Job type for job list */
 typedef struct job_
