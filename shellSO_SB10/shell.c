@@ -26,29 +26,29 @@ job *job_list;
 void sigchld_handler(int sig) {
     int status, info, pid;
     enum status status_res;
-    job *item;
+    job *job;
     job_iterator iter;
 
     
-    block_SIGCHLD(); // Bloqueamos la señal dentro para evitar inconsistencias
+    block_SIGCHLD();
     iter = get_iterator(job_list);
     while (has_next(iter)) {
-        item = next(iter);
+        job = next(iter);
         
         // WNOHANG: No bloquea. WUNTRACED: Detecta suspensiones. WCONTINUED: Detecta reanudaciones.
-        pid = waitpid(item->pgid, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        pid = waitpid(job->pgid, &status, WNOHANG | WUNTRACED | WCONTINUED);
         
         if (pid > 0) { // cambios si pid > 0
             status_res = analyze_status(status, &info);
             printf("\nBackground pid: %d, command: %s, %s, info: %d\nCOMMAND->", 
-                   pid, item->command, status_strings[status_res], info);
+                   pid, job->command, status_strings[status_res], info);
             fflush(stdout);
             if (status_res == EXITED || status_res == SIGNALED) {
-                delete_job(job_list, item);
+                delete_job(job_list, job);
             } else if (status_res == SUSPENDED) {
-                item->state = STOPPED;
+                job->state = STOPPED;
             } else if (status_res == CONTINUED) {
-                item->state = BACKGROUND;
+                job->state = BACKGROUND;
             }
         }
     }
@@ -64,7 +64,7 @@ void sighup_handler(int sig) {
     }
 }
 
-// --- FUNCIÓN PARA EL COMANDO zjobs ---
+//      Traverse Jobs para zjobs 
 void traverse_proc_zjobs(pid_t shell_pid) {
     DIR *d; 
     struct dirent *dir;
@@ -82,7 +82,7 @@ void traverse_proc_zjobs(pid_t shell_pid) {
 
                 // Leemos pid, state y ppid. Reusamos buff para el string del comando.
                 if (fscanf(fd, "%ld %s %c %ld", &pid, buff, &state, &ppid) == 4) {
-                    // Si el proceso es un zombie ('Z') y su padre es nuestra shell
+                    // Si el proceso es un zombie ('Z') y padre shell
                     if (state == 'Z' && ppid == shell_pid) {
                         printf("%ld\n", pid); // Imprimir solo el PID en una nueva línea
                     }
@@ -91,6 +91,179 @@ void traverse_proc_zjobs(pid_t shell_pid) {
             }
         }
         closedir(d);
+    }
+}
+
+//          Redirections
+void redirections(char *file_in, char *file_out, char *file_append) {
+	// INPUT REDIRECTION
+	if (file_in != NULL) {
+		int fd_in = open(file_in, O_RDONLY);
+		if (fd_in < 0) {
+			perror("Error opening input file");
+			exit(EXIT_FAILURE);
+		}
+		if (dup2(fd_in, STDIN_FILENO) < 0) {
+    		perror("dup2 input failed");
+    		close(fd_in);  // close before exit
+    		exit(EXIT_FAILURE);
+		}
+		close(fd_in);
+	}
+	// APPEND REDIRECTION (>>), has priority over file_out
+	if (file_append != NULL) {
+		int fd_ap = open(file_append, O_WRONLY | O_CREAT | O_APPEND, 0666);
+		if (fd_ap < 0) {
+			perror("Error opening append output file");
+			exit(EXIT_FAILURE);
+		}
+		if (dup2(fd_ap, STDOUT_FILENO) < 0) {
+    		perror("dup2 input failed");
+    		close(fd_ap);  // close before exit
+    		exit(EXIT_FAILURE);
+		}
+		close(fd_ap);
+	}
+	// OUTPUT REDIRECTION
+	else if (file_out != NULL) {
+		int fd_out = open(file_out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+		if (fd_out < 0) {
+			perror("Error opening output file");
+			exit(EXIT_FAILURE);
+		}
+		if (dup2(fd_out, STDOUT_FILENO) < 0) {
+			perror("dup2 >");
+			close(fd_out);  // close before exit
+			exit(EXIT_FAILURE);
+		}
+		close(fd_out);
+	}
+}
+
+
+void FGROUND(char *args[]) {
+	block_SIGCHLD();
+    int pos = 1;  // default
+    if (args[1]) pos = atoi(args[1]);
+    job *j = get_item_bypos(job_list, pos);
+    if (j == NULL) {
+    	printf("No such job at position %d\n", pos);
+    	unblock_SIGCHLD();
+    	return;
+   	}
+    pid_t pgid = j->pgid;
+    char *cmd_copy = strdup(j->command);
+
+    printf("Bringing job to foreground: [%d] %s\n", pos, cmd_copy);
+    delete_job(job_list, j);
+    unblock_SIGCHLD();
+    set_terminal(pgid);
+    killpg(pgid, SIGCONT);  // continue if suspended
+    
+	int status, info;
+    int pid_wait = waitpid(-pgid, &status, WUNTRACED);
+    set_terminal(getpid()); //shell
+    if (pid_wait == -1) {
+		perror("wait error");
+    	return;
+	}
+    enum status s = analyze_status(status, &info);
+    printf("Foreground pid: %d, command: %s, %s, info: %d\n",
+           pgid, cmd_copy, status_strings[s], info);
+    if (s == SUSPENDED) {
+        block_SIGCHLD();
+        add_job(job_list, new_job(pgid, cmd_copy, STOPPED));
+        unblock_SIGCHLD();
+    }
+    free(cmd_copy);
+}
+
+void BGROUND(char *args[]) {
+    int pos = (args[1] != NULL) ? atoi(args[1]) : 1;
+            
+            block_SIGCHLD();
+            job *j = get_item_bypos(job_list, pos);
+            if (j != NULL) {
+                if (j->state == STOPPED) {
+                    j->state = BACKGROUND;
+                    killpg(j->pgid, SIGCONT); //Reanudar
+                    printf("Background job running... pid: %d, command: %s\n", 
+                           j->pgid, j->command);
+                }
+            } else {
+                printf("bg: job not found\n");
+            }
+            unblock_SIGCHLD();
+}
+
+void CURRJOB(void) {
+    block_SIGCHLD();
+    if (empty_list(job_list)) {
+        printf("No current job\n");
+    } else {
+        // El "current job" es el último añadido (pos 1)
+        job *j = get_item_bypos(job_list, 1);
+        if (j != NULL) {
+            printf("Current job: PID=%d command=%s\n", j->pgid, j->command);
+        } else {
+            printf("No current job\n");
+        }
+    }
+    unblock_SIGCHLD();
+}
+
+void DELJOB (void) {
+    block_SIGCHLD();
+    job *j = get_item_bypos(job_list, 1);
+    if (j == NULL) {
+        printf("No current job\n");
+    }else {
+        if (j->state == STOPPED) {
+            printf("Cannot delete suspended background jobs\n");
+        }else {
+            printf("Deleting current job from jobs list: PID=%d command=%s\n", j->pgid, j->command);
+            delete_job(job_list, j);
+        }
+    }
+    unblock_SIGCHLD();
+}
+
+void BGTEAM(char *args[], char *file_in, char *file_out, char *file_append) {
+    if (args[1] == NULL || args[2] == NULL) {
+        printf("The bgteam command requires two arguments\n");
+        return;
+    }
+    
+    // <= 0 (negativo/cero o texto).
+    int n = atoi(args[1]);
+    if (n <= 0) {
+        return; 
+    }
+    
+    for (int i = 0; i < n; i++) {
+        pit_t pid_fork = fork();
+        
+        if (pid_fork < 0) {
+            perror("Error en fork de bgteam");
+        } 
+        else if (pid_fork == 0) {
+            // --- Proceso hijo ---
+            new_process_group(getpid());
+            restore_terminal_signals();
+            redirections(file_in, file_out, file_append);
+            execvp(args[2], &args[2]);
+            printf("Error, command not found: %s\n", args[2]);
+            exit(-1);
+        } 
+        else {
+            // --- PROCESO PADRE ---
+            new_process_group(pid_fork);
+            block_SIGCHLD();
+            job *j = new_job(pid_fork, args[2], BACKGROUND);
+            add_job(job_list, j);
+            unblock_SIGCHLD();
+            printf("Background job running... pid: %d, command: %s\n", pid_fork, args[2]);
+        }
     }
 }
 
@@ -116,9 +289,10 @@ int main(void)
 
         char *file_in = NULL;
         char *file_out = NULL;
+        char *file_append = NULL;
 
 		get_command(inputBuffer, MAX_LINE, args, &background);  /* Get next command */
-        parse_redirections(args, &file_in, &file_out);
+        parse_redirections(args, &file_in, &file_out, &file_append);
 		
 		if(args[0]==NULL) continue;   /* Do nothing if empty command */
 		
@@ -141,76 +315,25 @@ int main(void)
         } 
         // Comando 'fg'
         else if (strcmp(args[0], "fg") == 0) {
-            // Posición 1 por defecto si no hay argumento
-            int pos = (args[1] != NULL) ? atoi(args[1]) : 1; 
-            
-            block_SIGCHLD();
-            job *j = get_item_bypos(job_list, pos);
-            if (j != NULL) {
-                pid_t p_pgid = j->pgid;
-                char *p_cmd = strdup(j->command);
-                enum job_state p_state = j->state;
-            
-                delete_job(job_list, j);
-                unblock_SIGCHLD();
-                set_terminal(p_pgid);
-                if (p_state == STOPPED) {
-                    killpg(p_pgid, SIGCONT);
-                }
-                waitpid(p_pgid, &status, WUNTRACED);
-                set_terminal(getpid());
-
-                status_res = analyze_status(status, &info);
-                printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
-                       p_pgid, p_cmd, status_strings[status_res], info);
-                
-                if (status_res == SUSPENDED) {
-                    block_SIGCHLD();
-                    job *new_j = new_job(p_pgid, p_cmd, STOPPED);
-                    add_job(job_list, new_j);
-                    unblock_SIGCHLD();
-                }
-                free(p_cmd);
-            } else {
-                printf("fg: job not found\n");
-                unblock_SIGCHLD();
-            }
+            FGROUND(args);
             continue;
         } 
         // Comando 'bg'
         else if (strcmp(args[0], "bg") == 0) {
-            int pos = (args[1] != NULL) ? atoi(args[1]) : 1;
-            
-            block_SIGCHLD();
-            job *j = get_item_bypos(job_list, pos);
-            if (j != NULL) {
-                if (j->state == STOPPED) {
-                    j->state = BACKGROUND;
-                    killpg(j->pgid, SIGCONT); //Reanudar
-                    printf("Background job running... pid: %d, command: %s\n", 
-                           j->pgid, j->command);
-                }
-            } else {
-                printf("bg: job not found\n");
-            }
-            unblock_SIGCHLD();
+            BGROUND(args);
             continue;
         }
+
+        // Comando 'currjob'
+        else if (strcmp(args[0], "currjob") == 0) {
+            CURRJOB();
+            continue;
+        }
+
         // Comando 'deljob'
         else if (strcmp(args[0], "deljob") == 0) {
-            block_SIGCHLD();
-            job *j = get_item_bypos(job_list, 1);
-            if (j == NULL) {
-                printf("No current job\n");
-            }else {
-                if (j->state == STOPPED) {
-                    printf("Cannot delete suspended background jobs\n");
-                }else {
-                    printf("Deleting current job from jobs list: PID=%d command=%s\n", j->pgid, j->command);
-                    delete_job(job_list, j);
-                }
-            }
-            unblock_SIGCHLD();
+            DELJOB();
+            continue;
         }
 
         // Comando 'zjobs'
@@ -218,8 +341,15 @@ int main(void)
             traverse_proc_zjobs(getpid());
             continue;
         }
+
+        // Comando 'bgteam'
+        else if (strcmp(args[0], "bgteam") == 0) {
+            BGTEAM(args, file_in, file_out, file_append);
+            continue;
+        }
         
-        // Crear proceso hijo
+
+        // --- Crear proceso hijo ---
         pid_fork = fork();
         if (pid_fork < 0) {
             perror("Error en fork");
@@ -231,30 +361,7 @@ int main(void)
                 set_terminal(getpid()); 
             }
             restore_terminal_signals();
-            //      Redirecciones
-            // Redirección de entrada (<)
-            if (file_in != NULL) {
-                int fd_in = open(file_in, O_RDONLY);
-                if (fd_in == -1) {
-                    perror("Error abriendo archivo de entrada");
-                    exit(EXIT_FAILURE);
-                }
-                dup2(fd_in, STDIN_FILENO); // Reemplazar teclado por archivo 
-                close(fd_in);
-            }
-
-            // Redirección de salida (>)
-            if (file_out != NULL) {
-                // Abrir/crear archivo para escritura (trunca)
-                int fd_out = open(file_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd_out == -1) {
-                    perror("Error abriendo archivo de salida");
-                    exit(EXIT_FAILURE);
-                }
-                dup2(fd_out, STDOUT_FILENO); // Reemplazar pantalla por archivo 
-                close(fd_out);
-            }
-            // Ejecución
+            redirections(file_in, file_out, file_append);
             execvp(args[0], args);
             printf("Error, command not found: %s\n", args[0]);
             exit(-1);

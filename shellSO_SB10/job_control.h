@@ -47,7 +47,7 @@ typedef job * job_iterator;
  * Public Functions
  **/
 void get_command(char inputBuffer[], int size, char *args[],int *background);
-void parse_redirections(char **args,  char **file_in, char **file_out);
+void parse_redirections(char **args,  char **file_in, char **file_out, char **file_append);
 job * new_job(pid_t pid, const char * command, enum job_state state);
 void add_job(job * list, job * item);
 int delete_job(job * list, job * item);

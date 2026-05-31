@@ -112,18 +112,20 @@ void get_command(char inputBuffer[], int size, char *args[],int *background)
  * For a valid redirection, a blank space is required before and after
  * redirection operators '<' or '>'.
  **/
-void parse_redirections(char **args,  char **file_in, char **file_out){
+void parse_redirections(char **args,  char **file_in, char **file_out, char **file_append){
     *file_in = NULL;
     *file_out = NULL;
     char **args_start = args;
     while (*args) {
         int is_in = !strcmp(*args, "<");
         int is_out = !strcmp(*args, ">");
-        if (is_in || is_out) {
+		int is_append = !strcmp(*args, ">>");
+        if (is_in || is_out || is_append) {
             args++;
             if (*args){
                 if (is_in)  *file_in = *args;
                 if (is_out) *file_out = *args;
+				if (is_append) *file_append = *args;
                 char **aux = args + 1;
                 while (*aux) {
                    *(aux-2) = *aux;
