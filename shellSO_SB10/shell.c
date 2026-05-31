@@ -80,11 +80,9 @@ void traverse_proc_zjobs(pid_t shell_pid) {
                 long ppid;    // Parent PID
                 char state;   // State: R (runnable), S (sleeping), T (stopped), Z (zombie)
 
-                // Leemos pid, state y ppid. Reusamos buff para el string del comando.
                 if (fscanf(fd, "%ld %s %c %ld", &pid, buff, &state, &ppid) == 4) {
-                    // Si el proceso es un zombie ('Z') y padre shell
                     if (state == 'Z' && ppid == shell_pid) {
-                        printf("%ld\n", pid); // Imprimir solo el PID en una nueva línea
+                        printf("%ld\n", pid);
                     }
                 }
                 fclose(fd);
@@ -140,6 +138,26 @@ void redirections(char *file_in, char *file_out, char *file_append) {
 	}
 }
 
+void CD(char *args[]) {
+    if (args[1] == NULL) {
+        // Sin argumento, ir a "HOME"
+        chdir(getenv("HOME"));
+    } else {
+        if (chdir(args[1]) != 0) {
+            perror("cd");
+        }
+    }
+}
+
+void JOBS(void) {
+	block_SIGCHLD();
+    if (empty_list(job_list)) {
+    	printf("No background or suspended jobs.\n");
+    } else {
+    	print_job_list(job_list);
+    }
+    unblock_SIGCHLD();
+}
 
 void FGROUND(char *args[]) {
 	block_SIGCHLD();
@@ -357,90 +375,76 @@ int main(void)
             exit(0);
         } 
         else if (strcmp(args[0], "cd") == 0) {
-            if (args[1] != NULL) {
-                chdir(args[1]);
-            }
-            continue;
+            CD(args);
         }
         else if (strcmp(args[0], "jobs") == 0) {
-            block_SIGCHLD();
-            print_job_list(job_list);
-            unblock_SIGCHLD();
-            continue;
+            JOBS();
         } 
         else if (strcmp(args[0], "fg") == 0) {
             FGROUND(args);
-            continue;
         } 
         else if (strcmp(args[0], "bg") == 0) {
             BGROUND(args);
-            continue;
         }
         else if (strcmp(args[0], "currjob") == 0) {
             CURRJOB();
-            continue;
         }
         else if (strcmp(args[0], "deljob") == 0) {
             DELJOB();
-            continue;
         }
         else if (strcmp(args[0], "zjobs") == 0) {
             traverse_proc_zjobs(getpid());
-            continue;
         }
         else if (strcmp(args[0], "bgteam") == 0) {
             BGTEAM(args, file_in, file_out, file_append);
-            continue;
         } else if (!strcmp(args[0], "fico")) {
 			FICO(args, background, file_in, file_out, file_append);
-            continue;
-		}
-        
+		} else {
 
-        // --- Crear proceso hijo ---
-        pid_fork = fork();
-        if (pid_fork < 0) {
-            perror("Error en fork");
-        } 
-        else if (pid_fork == 0) {
-            // Proceso Hijo
-            new_process_group(getpid()); 
-            if (background == 0) {
-                set_terminal(getpid()); 
-            }
-            restore_terminal_signals();
-            redirections(file_in, file_out, file_append);
-            execvp(args[0], args);
-            printf("Error, command not found: %s\n", args[0]);
-            exit(EXIT_FAILURE);
-        } 
-        else {
-            // Proceso Padre
-            new_process_group(pid_fork);
-            if (background == 0) {
-                // Foreground
-                set_terminal(pid_fork);  // Dar terminal a hijo 1º
-                pid_wait = waitpid(pid_fork, &status, WUNTRACED); //WUNTRACED para despertar ante suspensión hijo
-                set_terminal(getpid()); // Recuperar el terminal para la shell
-                status_res = analyze_status(status, &info);
-                printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
-                       pid_fork, args[0], status_strings[status_res], info);
-                if (status_res == SUSPENDED) {
+            // --- Crear proceso hijo ---
+            pid_fork = fork();
+            if (pid_fork < 0) {
+                perror("Error en fork");
+            } 
+            else if (pid_fork == 0) {
+                // Proceso Hijo
+                new_process_group(getpid()); 
+                if (background == 0) {
+                    set_terminal(getpid()); 
+                }
+                restore_terminal_signals();
+                redirections(file_in, file_out, file_append);
+                execvp(args[0], args);
+                printf("Error, command not found: %s\n", args[0]);
+                exit(EXIT_FAILURE);
+            } 
+            else {
+                // Proceso Padre
+                new_process_group(pid_fork);
+                if (background == 0) {
+                    // Foreground
+                    set_terminal(pid_fork);  // Dar terminal a hijo 1º
+                    pid_wait = waitpid(pid_fork, &status, WUNTRACED); //WUNTRACED para despertar ante suspensión hijo
+                    set_terminal(getpid()); // Recuperar el terminal para la shell
+                    status_res = analyze_status(status, &info);
+                    printf("Foreground pid: %d, command: %s, %s, info: %d\n", 
+                        pid_fork, args[0], status_strings[status_res], info);
+                    if (status_res == SUSPENDED) {
+                        block_SIGCHLD();
+                        job *j = new_job(pid_fork, args[0], STOPPED);
+                        add_job(job_list, j);
+                        unblock_SIGCHLD();
+                    }
+                } else {
+                    // Background
                     block_SIGCHLD();
-                    job *j = new_job(pid_fork, args[0], STOPPED);
+                    job *j = new_job(pid_fork, args[0], BACKGROUND);
                     add_job(job_list, j);
                     unblock_SIGCHLD();
+                    printf("Background job running... pid: %d, command: %s\n", 
+                        pid_fork, args[0]);
                 }
-            } else {
-                // Background
-                block_SIGCHLD();
-                job *j = new_job(pid_fork, args[0], BACKGROUND);
-                add_job(job_list, j);
-                unblock_SIGCHLD();
-                printf("Background job running... pid: %d, command: %s\n", 
-                       pid_fork, args[0]);
             }
         }
-
 	}
 }
